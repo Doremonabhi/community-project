@@ -1,0 +1,63 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Owner Dashboard</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<div id="login" class="in" style="max-width:420px;padding-top:60px"><div class="card"><h2>🌳 Owner sign-in</h2>
+<label for="em">Email</label><input id="em" type="email" autocomplete="username"><label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password">
+<button class="p big" id="go">Sign in</button><p id="lmsg" class="sub" style="margin-top:10px"></p></div></div>
+<div id="dash" hidden><div class="top"><div class="in"><b id="ttl"></b><button id="out">Sign out</button></div></div>
+<main class="in"><div id="msg"></div><div id="stats" class="stats"></div>
+<input id="q" type="search" placeholder="Search by ticket, location or text…" aria-label="Search complaints" style="margin-bottom:14px"><div id="list"></div>
+<details class="card"><summary>🔳 QR code for the park notice board</summary><p class="sub" style="margin-top:10px">Scanning opens: <b id="site"></b></p><div id="qr"></div><br><button class="p" id="dl">Download QR image</button></details></main></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script type="module">
+import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import {getFirestore,doc,setDoc,onSnapshot,collection,query,orderBy} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import {getAuth,signInWithEmailAndPassword,onAuthStateChanged,signOut} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import {firebaseConfig,OWNER_EMAILS,PARK,PUBLIC_SITE} from './firebase-config.js';
+const app=initializeApp(firebaseConfig),db=getFirestore(app),auth=getAuth(app);
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const ST=['registered','processing','resolved'],LBL={registered:'Complaint registered',processing:'Processing',resolved:'Resolved'};
+const EM={'Litter & cleanliness':'🗑️','Broken benches or equipment':'🪑','Lighting':'💡','Water & sprinklers':'💧','Safety & security':'🛡️','Trees & plants':'🌳','Washrooms':'🚻'};
+let all=[],sts={},flt='all',drafts={},unsubs=[];
+const stOf=t=>sts[t]?.status||'registered',fmt=t=>new Date(t).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
+const msg=t=>$('#msg').innerHTML=t?'<div class="card warn">'+esc(t)+'</div>':'';
+function renderAdmin(){
+ const n=s=>all.filter(c=>stOf(c.ticket)===s).length;
+ $('#stats').innerHTML=[['all','Total',all.length],...ST.map(s=>[s,LBL[s],n(s)])].map(i=>`<button data-f="${i[0]}" class="s-${i[0]} ${flt===i[0]?'on':''}"><b>${i[2]}</b><span>${i[1]}</span></button>`).join('');
+ renderList();
+}
+function renderList(){
+ const a=document.activeElement,k=a?.dataset?.n,pos=a?.selectionStart,q=($('#q').value||'').toLowerCase();
+ const L=all.filter(c=>(flt==='all'||stOf(c.ticket)===flt)&&(!q||[c.ticket,c.location,c.text,c.category,c.name].join(' ').toLowerCase().includes(q)));
+ $('#list').innerHTML=L.length?L.map(c=>{const s=stOf(c.ticket),t=esc(c.ticket),u=sts[c.ticket]?.updatedAt,note=drafts[c.ticket]??(sts[c.ticket]?.note||'');
+  return `<div class="card s-${s}"><div class="hd"><div><b>${EM[c.category]||'📌'} ${esc(c.category)}</b><div class="sub">${t} · ${fmt(c.createdAt)}</div></div><span class="badge">${LBL[s]}</span></div>
+  <p style="margin:0 0 4px">${esc(c.text)}</p><p class="sub">📍 ${esc(c.location)} · 👤 ${esc(c.name||'Anonymous')}</p>
+  <input data-n="${t}" value="${esc(note)}" placeholder="Note for the citizen (saved with the status you pick)" aria-label="Note for the citizen">
+  <div class="seg">${ST.map(x=>`<button class="s-${x} ${x===s?'on':''}" data-t="${t}" data-s="${x}">${LBL[x]}</button>`).join('')}</div>
+  ${u?'<p class="sub" style="margin:8px 0 0">Last updated '+fmt(u)+'</p>':''}</div>`}).join(''):'<div class="card empty"><b>📭</b><p class="sub">No complaints here yet.</p></div>';
+ if(k){const i=$('#list [data-n="'+CSS.escape(k)+'"]');if(i){i.focus();try{i.setSelectionRange(pos,pos)}catch(e){}}}
+}
+async function setStatus(t,s){
+ try{await setDoc(doc(db,'status',t),{status:s,note:drafts[t]??(sts[t]?.note||''),updatedAt:Date.now()});delete drafts[t];msg('')}
+ catch(e){msg('Couldn’t update status: '+(e.message||'please try again.'))}
+}
+function start(){
+ $('#ttl').textContent='🌳 '+PARK+' · Owner dashboard';
+ const site=PUBLIC_SITE||new URL('./',location.href).href;$('#site').textContent=site;
+ const q=$('#qr');q.innerHTML='';if(window.QRCode)new QRCode(q,{text:site,width:200,height:200});
+ unsubs=[onSnapshot(collection(db,'status'),s=>{sts={};s.docs.forEach(d=>sts[d.id]=d.data());renderAdmin()},()=>msg('Couldn’t load status updates.')),
+  onSnapshot(query(collection(db,'complaints'),orderBy('createdAt','desc')),s=>{all=s.docs.map(d=>d.data());renderAdmin()},()=>msg('Couldn’t load complaints. Check your Firestore rules and owner email.'))];
+}
+onAuthStateChanged(auth,u=>{
+ unsubs.forEach(f=>f());unsubs=[];
+ const ok=u&&OWNER_EMAILS.includes((u.email||'').toLowerCase());
+ $('#login').hidden=!!ok;$('#dash').hidden=!ok;
+ if(ok)start();else if(u){$('#lmsg').textContent='This account is not the owner account.';signOut(auth)}
+});
+$('#go').onclick=async()=>{$('#lmsg').textContent='';
+ try{await signInWithEmailAndPassword(auth,$('#em').value.trim(),$('#pw').value)}catch(e){$('#lmsg').textContent='Sign-in failed. Check your email and password.'}};
+$('#out').onclick=()=>signOut(auth);
+$('#dl').onclick=()=>{const c=$('#qr canvas');if(!c)return;const a=document.createElement('a');a.href=c.toDataURL('image/png');a.download='park-complaint-qr.png';a.click()};
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;if(d.f){flt=d.f;renderAdmin()}else if(d.s)setStatus(d.t,d.s)});
+document.addEventListener('input',e=>{if(e.target.dataset.n)drafts[e.target.dataset.n]=e.target.value;else if(e.target.id==='q')renderList()});
+</script></body></html>
