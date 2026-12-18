@@ -1,0 +1,59 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Park Complaint Desk</title><link rel="stylesheet" href="style.css"></head>
+<body><div class="hero"><div class="in"><small id="pk"></small><h1>Help us keep our park beautiful</h1><p>Report a problem in under a minute and follow it until it’s fixed.</p></div></div>
+<main class="in up"><div class="tabs"><button data-tab="new" class="on">Report a problem</button><button data-tab="mine">My complaints <span id="cnt"></span></button></div><div id="msg"></div>
+<section id="p-new"><div id="form" class="card"><h2>What’s the problem?</h2><div id="tiles" class="tiles"></div>
+<label for="f-loc">Where in the park?</label><input id="f-loc" placeholder="e.g. Near the play area, east gate">
+<label for="f-text">Tell us more</label><textarea id="f-text" placeholder="What did you notice?"></textarea>
+<label for="f-name">Your name (optional)</label><input id="f-name" autocomplete="name">
+<p class="sub" style="margin-top:8px">Please don’t include phone numbers or other private details.</p>
+<button class="p big" id="send">Submit complaint</button></div><div id="ok" class="card ok" hidden></div></section>
+<section id="p-mine" hidden><div id="mine"></div></section></main>
+<script type="module">
+import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import {getFirestore,doc,setDoc,onSnapshot} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import {firebaseConfig,PARK} from './firebase-config.js';
+const db=getFirestore(initializeApp(firebaseConfig));
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const ST=['registered','processing','resolved'],LBL={registered:'Complaint registered',processing:'Processing',resolved:'Resolved'};
+const CATS=[['🗑️','Litter & cleanliness'],['🪑','Broken benches or equipment'],['💡','Lighting'],['💧','Water & sprinklers'],['🛡️','Safety & security'],['🌳','Trees & plants'],['🚻','Washrooms'],['📌','Other']];
+const EM=Object.fromEntries(CATS.map(c=>[c[1],c[0]]));
+let sts={},cat=CATS[0][1],mine=[];try{mine=JSON.parse(localStorage.getItem('pk_mine')||'[]')}catch(e){}
+const stOf=t=>sts[t]?.status||'registered',fmt=t=>new Date(t).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
+const msg=t=>$('#msg').innerHTML=t?'<div class="card warn">'+esc(t)+'</div>':'';
+const track=s=>{const i=ST.indexOf(s);return '<div class="trk">'+ST.map((x,k)=>`<div class="stp ${k<=i?'on':''}"><i></i><span>${LBL[x]}</span></div>`).join('')+'</div>'};
+$('#pk').textContent='🌳 '+PARK.toUpperCase();document.title=PARK+' – Complaint Desk';
+function tiles(){$('#tiles').innerHTML=CATS.map(c=>`<button data-c="${esc(c[1])}" class="${c[1]===cat?'on':''}"><b>${c[0]}</b>${esc(c[1])}</button>`).join('')}
+function tab(t){document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));$('#p-new').hidden=t!=='new';$('#p-mine').hidden=t!=='mine'}
+function renderMine(){
+ $('#cnt').textContent=mine.length?'('+mine.length+')':'';
+ $('#mine').innerHTML=mine.length?mine.map(m=>{const s=stOf(m.ticket),n=sts[m.ticket]?.note;
+  return `<div class="card s-${s} ${s==='resolved'?'done':''}"><div class="hd"><div><b>${EM[m.category]||'📌'} ${esc(m.category)}</b><div class="sub">${esc(m.ticket)} · ${fmt(m.createdAt)}</div></div><span class="badge">${LBL[s]}</span></div>
+  <p style="margin:0 0 4px">${esc(m.text)}</p><p class="sub">📍 ${esc(m.location)}</p>${track(s)}
+  ${s==='resolved'?'<p class="res">✅ Good news — this complaint has been resolved.'+(n?' '+esc(n):'')+'</p>':n?'<p class="sub" style="margin-top:8px">Update from the park team: '+esc(n)+'</p>':''}</div>`}).join('')
+ :'<div class="card empty"><b>🍃</b><p class="sub">No complaints yet on this device.</p><button class="p" data-tab="new">Report a problem</button></div>';
+}
+const watched=new Set();
+function watch(){mine.forEach(m=>{if(watched.has(m.ticket))return;watched.add(m.ticket);
+ onSnapshot(doc(db,'status',m.ticket),s=>{sts[m.ticket]=s.exists()?s.data():{};renderMine()},()=>{})})}
+async function submit(){
+ const v=id=>$('#'+id).value.trim(),b=$('#send');
+ const c={name:v('f-name'),category:cat,location:v('f-loc'),text:v('f-text')};
+ if(!c.location||c.text.length<10){msg('Please add the location and describe the issue (at least 10 characters).');return}
+ const A='ABCDEFGHJKMNPQRSTUVWXYZ23456789',r=crypto.getRandomValues(new Uint8Array(6));
+ c.ticket='PK-'+[...r].map(x=>A[x%A.length]).join('');c.createdAt=Date.now();
+ b.disabled=true;
+ try{
+  await setDoc(doc(db,'complaints',c.ticket),c);
+  mine.unshift({ticket:c.ticket,category:c.category,location:c.location,text:c.text,createdAt:c.createdAt});
+  try{localStorage.setItem('pk_mine',JSON.stringify(mine))}catch(e){}
+  ['f-loc','f-text','f-name'].forEach(id=>$('#'+id).value='');msg('');$('#form').hidden=true;
+  $('#ok').hidden=false;$('#ok').innerHTML=`<div style="font-size:2.4rem">✅</div><h2>Complaint registered</h2><p class="sub">Your ticket number</p><div class="tick">${esc(c.ticket)}</div><div class="seg"><button class="p" data-tab="mine">Track my complaint</button><button data-again="1">Report another</button></div>`;
+  watch();renderMine();
+ }catch(e){msg('Couldn’t submit: '+(e.message||'please try again.'))}
+ b.disabled=false;
+}
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.tab)tab(d.tab);else if(d.c){cat=d.c;tiles()}else if(d.again){$('#ok').hidden=true;$('#form').hidden=false;tab('new')}else if(b.id==='send')submit()});
+tiles();renderMine();watch();
+</script></body></html>
